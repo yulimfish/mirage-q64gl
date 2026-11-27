@@ -1,0 +1,26 @@
+# Xcode
+.build-xcode/
+build/
+DerivedData/
+*.xcuserstate
+project.xcworkspace/
+xcuserdata/
+
+# SwiftPM
+.build/
+Packages/*/.build/
+
+# Rust / AstroBoxBridge
+AstroBoxBridge/target/
+
+# Local scratches and caches
+.scratch/
+.DS_Store
+*.swp
+*~
+
+# Local firmware, generated storage and Q64GL build output
+*.bin
+*.img
+q64gl-runtime/
+.build-q64*/

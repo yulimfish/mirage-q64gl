@@ -1,0 +1,4 @@
+[submodule "External/qemu-miwear"]
+	path = External/qemu-miwear
+	url = https://github.com/AstralSightStudios/qemu-miwear.git
+	branch = dp-1700-exp

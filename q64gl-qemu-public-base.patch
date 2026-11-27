@@ -1,0 +1,660 @@
+diff --git a/chardev/char.c b/chardev/char.c
+index 22e5bae388..9f370132e7 100644
+--- a/chardev/char.c
++++ b/chardev/char.c
+@@ -147,6 +147,7 @@ static int qemu_chr_write_buffer(Chardev *s,
+ {
+     ChardevClass *cc = CHARDEV_GET_CLASS(s);
+     int res = 0;
++    bool log_only = false;
+     *offset = 0;
+ 
+     qemu_mutex_lock(&s->chr_write_lock);
+@@ -154,6 +155,13 @@ static int qemu_chr_write_buffer(Chardev *s,
+     retry:
+         res = cc->chr_write(s, buf + *offset, len - *offset);
+         if (res < 0 && errno == EAGAIN && write_all) {
++            /* Mirage's log-backed console is best effort for the attached
++             * viewer. Do not hold the BQL waiting for that viewer to read;
++             * write the full UART stream to its configured log instead. */
++            if (s->logfd >= 0 && !qemu_chr_replay(s)) {
++                log_only = true;
++                break;
++            }
+             if (qemu_in_coroutine()) {
+                 qemu_co_sleep_ns(QEMU_CLOCK_REALTIME, 100000);
+             } else {
+@@ -171,7 +179,11 @@ static int qemu_chr_write_buffer(Chardev *s,
+             break;
+         }
+     }
+-    if (*offset > 0) {
++    if (log_only) {
++        qemu_chr_write_log(s, buf, len);
++        *offset = len;
++        res = len;
++    } else if (*offset > 0) {
+         /*
+          * If some data was written by backend, we should
+          * only log what was actually written. This method
+diff --git a/hw/arm/bes_board.c b/hw/arm/bes_board.c
+index 3ebe130700..a7c9fa4b94 100644
+--- a/hw/arm/bes_board.c
++++ b/hw/arm/bes_board.c
+@@ -514,6 +514,27 @@ static const BesBoard bes_boards[] = {
+             { "down", Q_KEY_CODE_PGDN, 113, true },
+         },
+     },
++    {
++        .name = "q64gl",
++        .desc = "Xiaomi Watch Q64 (Q64GL)",
++        .chip = "best1700",
++        .product = "q64gl",
++        /* User-selected QEMU/Mirage preview canvas only: this does not
++         * establish the firmware's unobserved fallback or physical panel. */
++        .panel_width = 408,
++        .panel_height = 480,
++        .panel_x_offset = 0,
++        .panel_y_offset = 0,
++        .lcd_te_gpio = -1,
++        /* Q64GL AP panel table: RM6D031_WXN accepts DA/DB/DC = 54/01/10. */
++        .dsi_panel_id = 0x100154,
++        .gauge = { TYPE_CW2215, 3, 0x64, -1 },
++        /* Q64GL Raydium config at 0x184ca4c0, interrupt pin at 0x184ca840. */
++        .touch = { .type = TYPE_RAYDIUM_TS, .bus = 0, .addr = 0x39,
++                   .irq_gpio = 75, .reset_gpio = -1 },
++        /* Q64GL's wired key is the crown, active-low. */
++        .keys = { { "home", Q_KEY_CODE_HOME, 114, true } },
++    },
+ };
+ 
+ /* machine-level facts of each chip (the SoCs register their code later) */
+diff --git a/hw/arm/best1700.c b/hw/arm/best1700.c
+index ce2edd05d0..7b238e9861 100644
+--- a/hw/arm/best1700.c
++++ b/hw/arm/best1700.c
+@@ -68,6 +68,7 @@
+ #include "hw/sd/sd.h"
+ #include "system/blockdev.h"
+ #include "system/block-backend.h"
++#include "monitor/qdev.h"
+ #include "hw/core/irq.h"
+ #include "hw/misc/unimp.h"
+ #include "chardev/char-fe.h"
+@@ -853,6 +854,7 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
+     object_property_set_link(OBJECT(rom), "memory", OBJECT(&view),
+                              &error_fatal);
+     qdev_prop_set_uint32(rom, "flash-size", BEST1700_BTH_FLASH_SIZE);
++    qdev_prop_set_bit(rom, "q64gl-rom", g_str_equal(board->name, "q64gl"));
+     sysbus_realize_and_unref(SYS_BUS_DEVICE(rom), &error_fatal);
+     memory_region_add_subregion_overlap(&view, 0x03000000,
+         sysbus_mmio_get_region(SYS_BUS_DEVICE(rom), 0), 1);
+@@ -1297,9 +1299,12 @@ static void best1700_init(MachineState *machine, BesImage *img,
+ 
+         /* 板级 I2C 器件（profile） */
+         if (board->gauge.type) {
+-            gauge = i2c_slave_create_simple(ap_i2c_bus[board->gauge.bus],
+-                                            board->gauge.type,
+-                                            board->gauge.addr);
++            gauge = i2c_slave_new(board->gauge.type, board->gauge.addr);
++            if (g_str_equal(board->name, "q64gl")) {
++                qdev_prop_set_bit(DEVICE(gauge), "cw2218-restart", true);
++            }
++            i2c_slave_realize_and_unref(gauge, ap_i2c_bus[board->gauge.bus],
++                                        &error_fatal);
+         }
+         if (board->charger.type) {
+             I2CBus *bus = ap_i2c_bus[board->charger.bus];
+@@ -1377,8 +1382,12 @@ static void best1700_init(MachineState *machine, BesImage *img,
+         DeviceState *dsi = qdev_new(TYPE_BEST1700_DSI);
+         DeviceState *te_split = qdev_new(TYPE_SPLIT_IRQ);
+ 
++        qdev_set_id(lcdc, g_strdup("best1700-lcdc"), &error_fatal);
++        qdev_set_id(dsi, g_strdup("best1700-dsi"), &error_fatal);
+         qdev_prop_set_uint32(lcdc, "panel-width", board->panel_width);
+         qdev_prop_set_uint32(lcdc, "panel-height", board->panel_height);
++        qdev_prop_set_uint32(lcdc, "panel-x-offset", board->panel_x_offset);
++        qdev_prop_set_uint32(lcdc, "panel-y-offset", board->panel_y_offset);
+         sysbus_realize_and_unref(SYS_BUS_DEVICE(lcdc), &error_fatal);
+         best1700_map(SYS_BUS_DEVICE(lcdc), 0, BEST1700_LCDC_BASE);
+         sysbus_connect_irq(SYS_BUS_DEVICE(lcdc), 0,
+@@ -1386,6 +1395,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
+ 
+         object_property_set_link(OBJECT(dsi), "panel", OBJECT(lcdc),
+                                  &error_fatal);
++        qdev_prop_set_uint32(dsi, "panel-id", board->dsi_panel_id);
+         sysbus_realize_and_unref(SYS_BUS_DEVICE(dsi), &error_fatal);
+         best1700_map(SYS_BUS_DEVICE(dsi), 0, BEST1700_DSI0_BASE);
+         sysbus_connect_irq(SYS_BUS_DEVICE(dsi), 0,
+diff --git a/hw/misc/bes_ispi.c b/hw/misc/bes_ispi.c
+index 315652e7d1..a837dd5fb9 100644
+--- a/hw/misc/bes_ispi.c
++++ b/hw/misc/bes_ispi.c
+@@ -85,6 +85,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "hw/core/qdev-properties.h"
+ #include "qemu/log.h"
+ #include "hw/core/irq.h"
+ #include "hw/core/qdev-properties.h"
+diff --git a/hw/misc/best1700_bthrom.c b/hw/misc/best1700_bthrom.c
+index 24370f1ca0..aebec14c5a 100644
+--- a/hw/misc/best1700_bthrom.c
++++ b/hw/misc/best1700_bthrom.c
+@@ -66,7 +66,7 @@ enum {
+     F_MEMSET = 1, F_MEMCHR, F_MEMCPY, F_MEMMOVE, F_STRCMP, F_STRLEN,
+     F_TRACE, F_MS_TO_TICKS, F_US_TO_TICKS, F_DELAY, F_FLASH_SIZE,
+     F_XTAL_HZ, F_SYSTICK_HZ, F_SLOW_CALIB, F_FLASH_GEOMETRY,
+-    F_OTHER,
++    F_OTHER, F_STRCHR, F_STRSTR,
+ };
+ 
+ typedef struct RomEntry {
+@@ -130,6 +130,68 @@ static const RomEntry rom_entries[] = {
+     { 0x03005e08, ROM_HC, F_OTHER, "cb_03005e08" },
+ };
+ 
++/* Q64GL v4.200.026 BTH veneers. libc/timer/flash entries were identified
++ * by argument use and equivalent call sites in the Q63 sensor firmware. */
++static const RomEntry q64gl_rom_entries[] = {
++    { 0x03000440, ROM_HC, F_STRCHR, "strchr" },
++    { 0x030004e0, ROM_HC, F_MEMCPY, "memcpy" },
++    { 0x03000634, ROM_HC, F_MEMSET, "memset" },
++    { 0x030006e0, ROM_HC, F_MEMMOVE, "memmove" },
++    { 0x0300071c, ROM_HC, F_STRCMP, "strcmp" },
++    { 0x030008d8, ROM_HC, F_STRSTR, "strstr" },
++    { 0x03000a00, ROM_HC, F_STRLEN, "strlen" },
++    { 0x03000f90, ROM_HC, F_FLASH_GEOMETRY, "hal_norflash_get_geometry" },
++    { 0x030013f4, ROM_HC, F_OTHER, "rom_030013f4" },
++    { 0x03001410, ROM_HC, F_OTHER, "rom_03001410" },
++    { 0x0300144c, ROM_HC, F_FLASH_SIZE, "hal_norflash_get_size" },
++    { 0x0300145c, ROM_HC, F_OTHER, "hal_norflash_open" },
++    { 0x0300289c, ROM_HC, F_TRACE, "hal_trace_printf" },
++    { 0x03002918, ROM_INT_LOCK, 0, "int_lock" },
++    { 0x03002926, ROM_INT_UNLOCK, 0, "int_unlock" },
++    { 0x03002930, ROM_HC, F_OTHER, "rom_03002930" },
++    { 0x0300293c, ROM_HC, F_OTHER, "rom_0300293c" },
++    { 0x03002960, ROM_HC, F_OTHER, "rom_03002960" },
++    { 0x03002cc0, ROM_INT_LOCK, 0, "lock" },
++    { 0x03002ce8, ROM_INT_UNLOCK, 0, "unlock" },
++    { 0x03002d0c, ROM_RET, 0, "init_b" },
++    { 0x03002d0e, ROM_RET, 0, "init_a" },
++    { 0x03002d72, ROM_HC, F_OTHER, "rom_03002d72" },
++    { 0x03002e2c, ROM_HC, F_XTAL_HZ, "hal_cmu_get_crystal_freq" },
++    { 0x03002e34, ROM_HC, F_SYSTICK_HZ, "hal_sys_timer_systick_hz" },
++    { 0x03002e3c, ROM_HC, F_OTHER, "rom_03002e3c" },
++    { 0x03002e4e, ROM_HC, F_OTHER, "rom_03002e4e" },
++    { 0x03002ea4, ROM_HC, F_OTHER, "rom_03002ea4" },
++    { 0x03002fb4, ROM_TIMER_GET, 0, "hal_sys_timer_get" },
++    { 0x03002fc0, ROM_HC, F_OTHER, "rom_03002fc0" },
++    { 0x03002fcc, ROM_HC, F_DELAY, "hal_sys_timer_delay" },
++    { 0x03002fe0, ROM_HC, F_DELAY, "delay_us" },
++    { 0x0300316c, ROM_HC, F_OTHER, "rom_0300316c" },
++    { 0x030031a0, ROM_HC, F_MS_TO_TICKS, "ms_to_ticks" },
++    { 0x030031d4, ROM_HC, F_US_TO_TICKS, "us_to_ticks" },
++    { 0x03003210, ROM_HC, F_OTHER, "rom_03003210" },
++    { 0x0300482c, ROM_HC, F_OTHER, "rom_0300482c" },
++    { 0x0300499c, ROM_HC, F_OTHER, "norflash_api_register" },
++    { 0x03004d98, ROM_HC, F_OTHER, "rom_03004d98" },
++    { 0x03004df8, ROM_HC, F_OTHER, "rom_03004df8" },
++    { 0x03004e04, ROM_HC, F_OTHER, "rom_03004e04" },
++    { 0x03004e16, ROM_HC, F_OTHER, "rom_03004e16" },
++    { 0x03004e44, ROM_HC, F_OTHER, "rom_03004e44" },
++    { 0x03005030, ROM_HC, F_OTHER, "rom_03005030" },
++    { 0x03006148, ROM_HC, F_SLOW_CALIB, "slow_timer_calib" },
++    { 0x030061b0, ROM_HC, F_DELAY, "delay_us2" },
++    { 0x030063f0, ROM_HC, F_OTHER, "rom_030063f0" },
++};
++
++static const RomEntry *bthrom_entries(Best1700BthRomState *s, size_t *count)
++{
++    if (s->q64gl_rom) {
++        *count = ARRAY_SIZE(q64gl_rom_entries);
++        return q64gl_rom_entries;
++    }
++    *count = ARRAY_SIZE(rom_entries);
++    return rom_entries;
++}
++
+ /* ---- Thumb encoding ---- */
+ 
+ static void rom_put16(uint8_t *rom, uint32_t off, uint16_t hw)
+@@ -163,6 +225,8 @@ static void bthrom_build(Best1700BthRomState *s, uint8_t *rom)
+ {
+     uint32_t d = ROM_DISPATCH;
+     unsigned i;
++    size_t count;
++    const RomEntry *entries = bthrom_entries(s, &count);
+ 
+     for (i = 0; i < ROM_SIZE; i += 2) {
+         rom_put16(rom, i, 0xDEFE);              /* udf #0xfe */
+@@ -186,8 +250,8 @@ static void bthrom_build(Best1700BthRomState *s, uint8_t *rom)
+     rom_put16(rom, d + 0x0E, 0xBF00);
+     stl_le_p(rom + d + 0x10, s->hc_base);
+ 
+-    for (i = 0; i < ARRAY_SIZE(rom_entries); i++) {
+-        const RomEntry *e = &rom_entries[i];
++    for (i = 0; i < count; i++) {
++        const RomEntry *e = &entries[i];
+         uint32_t off = e->addr - s->rom_base;
+ 
+         switch (e->kind) {
+@@ -414,13 +478,15 @@ static void bthrom_trace(Best1700BthRomState *s, uint32_t args)
+ static void bthrom_call(Best1700BthRomState *s, unsigned idx)
+ {
+     const RomEntry *e;
++    size_t count;
++    const RomEntry *entries = bthrom_entries(s, &count);
+     uint32_t a = s->args, r0, r1, r2;
+     uint32_t ret = 0;
+ 
+-    if (idx >= ARRAY_SIZE(rom_entries)) {
++    if (idx >= count) {
+         return;
+     }
+-    e = &rom_entries[idx];
++    e = &entries[idx];
+     r0 = g_ld32(s, a);
+     r1 = g_ld32(s, a + 4);
+     r2 = g_ld32(s, a + 8);
+@@ -476,6 +542,32 @@ static void bthrom_call(Best1700BthRomState *s, unsigned idx)
+     case F_STRLEN:
+         ret = g_strlen(s, r0);
+         break;
++    case F_STRCHR:
++        for (uint32_t i = 0; i < 65536; i++) {
++            uint8_t c = g_ld8(s, r0 + i);
++            if (c == (uint8_t)r1) {
++                ret = r0 + i;
++                break;
++            }
++            if (c == 0) {
++                break;
++            }
++        }
++        break;
++    case F_STRSTR: {
++        size_t len = g_strlen(s, r0), keylen = g_strlen(s, r1);
++        for (size_t i = 0; keylen <= len && i <= len - keylen; i++) {
++            size_t j = 0;
++            while (j < keylen && g_ld8(s, r0 + i + j) == g_ld8(s, r1 + j)) {
++                j++;
++            }
++            if (j == keylen) {
++                ret = r0 + i;
++                break;
++            }
++        }
++        break;
++    }
+     case F_TRACE:
+         bthrom_trace(s, a);
+         break;
+@@ -579,7 +671,8 @@ static const Property bthrom_props[] = {
+     DEFINE_PROP_UINT32("rom-base", Best1700BthRomState, rom_base, 0x03000000),
+     DEFINE_PROP_UINT32("hc-base", Best1700BthRomState, hc_base, 0x5FFFF000),
+     DEFINE_PROP_UINT32("flash-size", Best1700BthRomState, flash_size,
+-                       0x800000),
++                        0x800000),
++    DEFINE_PROP_BOOL("q64gl-rom", Best1700BthRomState, q64gl_rom, false),
+ };
+ 
+ static void bthrom_class_init(ObjectClass *klass, const void *data)
+diff --git a/hw/misc/cw2215.c b/hw/misc/cw2215.c
+index a8a6014f0a..007901cc70 100644
+--- a/hw/misc/cw2215.c
++++ b/hw/misc/cw2215.c
+@@ -60,6 +60,9 @@ struct CW2215State {
+     uint8_t regs[256];
+     uint8_t ptr;
+     bool ptr_set;               /* first byte of a write transfer seen */
++    bool cw2218_restart;
++    bool was_asleep;
++    unsigned soc_invalid_reads;
+ 
+     uint32_t voltage_mv;
+     uint32_t soc;
+@@ -80,6 +83,10 @@ static uint8_t cw2215_reg(CW2215State *s, uint8_t reg)
+     case CW_VCELL_H + 1:
+         return vcell;
+     case CW_SOC_INT:
++        if (s->soc_invalid_reads) {
++            --s->soc_invalid_reads;
++            return 0xFF;
++        }
+         return MIN(s->soc, 100);
+     case CW_SOC_DECIMAL:
+         return 0;
+@@ -133,6 +140,17 @@ static int cw2215_send(I2CSlave *i2c, uint8_t data)
+         return 0;
+     }
+     trace_cw2215_write(s->ptr, data);
++    if (s->cw2218_restart && s->ptr == CW_MODE_CONFIG) {
++        if (data == 0xF0) {
++            s->was_asleep = true;
++            s->soc_invalid_reads = 0;
++        } else if (data == 0x00 && s->was_asleep) {
++            /* The Q64GL driver reads twice per raw sample. It waits for
++             * an invalid sample after activation, then for a valid one. */
++            s->was_asleep = false;
++            s->soc_invalid_reads = 2;
++        }
++    }
+     s->regs[s->ptr++] = data;
+     return 0;
+ }
+@@ -148,6 +166,8 @@ static void cw2215_reset(DeviceState *dev)
+     s->regs[CW_FW_VERSION] = 0x10;
+     s->ptr = 0;
+     s->ptr_set = false;
++    s->was_asleep = false;
++    s->soc_invalid_reads = 0;
+ }
+ 
+ static const Property cw2215_props[] = {
+@@ -155,6 +175,7 @@ static const Property cw2215_props[] = {
+     DEFINE_PROP_UINT32("soc", CW2215State, soc, 80),
+     DEFINE_PROP_INT32("temp", CW2215State, temp, 25),
+     DEFINE_PROP_UINT32("soh", CW2215State, soh, 100),
++    DEFINE_PROP_BOOL("cw2218-restart", CW2215State, cw2218_restart, false),
+ };
+ 
+ static void cw2215_class_init(ObjectClass *klass, const void *data)
+diff --git a/include/hw/misc/best1700_bthrom.h b/include/hw/misc/best1700_bthrom.h
+index 1880d0e584..a15c4c262d 100644
+--- a/include/hw/misc/best1700_bthrom.h
++++ b/include/hw/misc/best1700_bthrom.h
+@@ -23,6 +23,7 @@ struct Best1700BthRomState {
+     uint32_t rom_base;
+     uint32_t hc_base;
+     uint32_t flash_size;
++    bool q64gl_rom;
+ 
+     uint32_t args;              /* set by the dispatcher's STRD */
+     GString *line;              /* trace output not yet ended by '\n' */
+diff --git a/tests/qtest/best1700-test.c b/tests/qtest/best1700-test.c
+new file mode 100644
+index 0000000000..c7252f5ff5
+--- /dev/null
++++ b/tests/qtest/best1700-test.c
+@@ -0,0 +1,263 @@
++/*
++ * QTests for BES BEST1700 board profiles and display wiring.
++ *
++ * This code is licensed under the GPL version 2 or later.
++ */
++
++#include "qemu/osdep.h"
++#include "qobject/qdict.h"
++#include "libqtest.h"
++
++#define LCDC_QOM_ID_PATH    "/machine/peripheral/best1700-lcdc"
++#define DSI_QOM_ID_PATH     "/machine/peripheral/best1700-dsi"
++#define LCDC_QOM_TYPE       "bes.lcdc"
++#define DSI_QOM_TYPE        "best1700.dsi"
++#define DSI_BASE            0x401D0000
++#define DSI_IRQ             0x10
++#define DSI_TX_CTRL         0x14
++#define DSI_TX_HDR          0x18
++#define DSI_IRQ_RX_DONE     (1u << 19)
++#define DSI_IRQ_RX_COUNT    0x1F00u
++#define I2C3_BASE           0x40076000
++#define I2C_TAR             0x04
++#define I2C_DATA_CMD        0x10
++#define I2C_ENABLE          0x6C
++#define I2C_CMD_READ        (1u << 8)
++#define I2C_CMD_STOP        (1u << 9)
++
++static uint32_t qtest_qom_get_uint32(QTestState *qts, const char *path,
++                                     const char *property)
++{
++    QDict *response = qtest_qmp(qts,
++        "{ 'execute': 'qom-get', 'arguments': "
++        "{ 'path': %s, 'property': %s } }", path, property);
++
++    g_assert_nonnull(response);
++    g_assert_true(qdict_haskey(response, "return"));
++    uint32_t value = qdict_get_uint(response, "return");
++
++    qobject_unref(response);
++    return value;
++}
++
++static char *qom_find_child_path(QTestState *qts, const char *child_type)
++{
++    static const char *const parent_paths[] = {
++        "/machine/peripheral",
++        "/machine/unattached",
++    };
++    g_autofree char *expected_type = g_strdup_printf("child<%s>", child_type);
++    char *match = NULL;
++
++    for (size_t i = 0; i < G_N_ELEMENTS(parent_paths); i++) {
++        QDict *response = qtest_qmp(qts,
++            "{ 'execute': 'qom-list', 'arguments': { 'path': %s } }",
++            parent_paths[i]);
++        QList *properties;
++        QListEntry *entry;
++
++        if (!response) {
++            continue;
++        }
++        if (!qdict_haskey(response, "return")) {
++            qobject_unref(response);
++            continue;
++        }
++        properties = qobject_to(QList, qdict_get(response, "return"));
++        QLIST_FOREACH_ENTRY(properties, entry) {
++            QDict *property = qobject_to(QDict, qlist_entry_obj(entry));
++
++            if (g_strcmp0(qdict_get_str(property, "type"), expected_type) == 0) {
++                g_assert_null(match);
++                match = g_strdup_printf("%s/%s", parent_paths[i],
++                                        qdict_get_str(property, "name"));
++            }
++        }
++        qobject_unref(response);
++    }
++
++    g_assert_nonnull(match);
++    return match;
++}
++
++static QTestState *start_best1700(const char *profile)
++{
++    const char *kernel = g_getenv("Q64GL_TEST_KERNEL");
++
++    if (!kernel || !kernel[0]) {
++        g_test_skip("Q64GL_TEST_KERNEL is not set");
++        return NULL;
++    }
++    return qtest_initf("-M miwear,profile=%s -kernel %s", profile, kernel);
++}
++
++static void assert_geometry(QTestState *qts, const char *lcdc_path,
++                            uint32_t width, uint32_t height,
++                            uint32_t x_offset, uint32_t y_offset)
++{
++    g_assert_cmpuint(qtest_qom_get_uint32(qts, lcdc_path,
++                                          "panel-width"), ==, width);
++    g_assert_cmpuint(qtest_qom_get_uint32(qts, lcdc_path,
++                                          "panel-height"), ==, height);
++    g_assert_cmpuint(qtest_qom_get_uint32(qts, lcdc_path,
++                                          "panel-x-offset"), ==, x_offset);
++    g_assert_cmpuint(qtest_qom_get_uint32(qts, lcdc_path,
++                                          "panel-y-offset"), ==, y_offset);
++}
++
++static void assert_zero_panel_id_does_not_answer(QTestState *qts,
++                                                  const char *dsi_path)
++{
++    uint32_t irq;
++
++    g_assert_cmpuint(qtest_qom_get_uint32(qts, dsi_path, "panel-id"),
++                     ==, 0);
++
++    /* Follow the firmware's DCS 0x04 read sequence; an unknown ID stays quiet. */
++    qtest_writel(qts, DSI_BASE + DSI_IRQ, DSI_IRQ_RX_DONE);
++    qtest_writel(qts, DSI_BASE + DSI_TX_HDR, 0x00000337);
++    qtest_writel(qts, DSI_BASE + DSI_TX_CTRL, (1u << 16) | 0x0005);
++    qtest_writel(qts, DSI_BASE + DSI_TX_HDR, 0x00000406);
++    qtest_writel(qts, DSI_BASE + DSI_TX_CTRL, (1u << 16) | 0xE106);
++
++    irq = qtest_readl(qts, DSI_BASE + DSI_IRQ);
++    g_assert_cmphex(irq & DSI_IRQ_RX_DONE, ==, 0);
++    g_assert_cmphex(irq & DSI_IRQ_RX_COUNT, ==, 0);
++}
++
++static void test_q64gl_preview_geometry_wxn_panel(void)
++{
++    QTestState *qts = start_best1700("q64gl");
++    char *lcdc_path;
++    char *dsi_path;
++
++    if (!qts) {
++        return;
++    }
++
++    lcdc_path = qom_find_child_path(qts, LCDC_QOM_TYPE);
++    dsi_path = qom_find_child_path(qts, DSI_QOM_TYPE);
++    g_assert_cmpstr(lcdc_path, ==, LCDC_QOM_ID_PATH);
++    g_assert_cmpstr(dsi_path, ==, DSI_QOM_ID_PATH);
++    assert_geometry(qts, lcdc_path, 408, 480, 0, 0);
++    g_assert_cmphex(qtest_qom_get_uint32(qts, dsi_path, "panel-id"),
++                    ==, 0x100154);
++    const uint8_t id[] = { 0x54, 0x01, 0x10 };
++    for (unsigned i = 0; i < G_N_ELEMENTS(id); ++i) {
++        qtest_writel(qts, DSI_BASE + DSI_IRQ, DSI_IRQ_RX_DONE);
++        qtest_writel(qts, DSI_BASE + DSI_TX_HDR, 0x00000137);
++        qtest_writel(qts, DSI_BASE + DSI_TX_CTRL, 0x0005E104);
++        qtest_writel(qts, DSI_BASE + DSI_TX_HDR, ((0xDA + i) << 8) | 0x06);
++        qtest_writel(qts, DSI_BASE + DSI_TX_CTRL, 0x0005E106);
++        g_assert_cmphex(qtest_readl(qts, DSI_BASE + DSI_IRQ) & 0xFF, ==, 0);
++        g_assert_cmphex(qtest_readl(qts, DSI_BASE + DSI_IRQ) & 0xFF, ==, 0x21);
++        g_assert_cmphex(qtest_readl(qts, DSI_BASE + DSI_IRQ) & 0xFF, ==, id[i]);
++    }
++    g_free(lcdc_path);
++    g_free(dsi_path);
++    qtest_quit(qts);
++}
++
++static void test_q63_geometry_and_zero_panel_id(void)
++{
++    QTestState *qts = start_best1700("q63");
++    char *lcdc_path;
++    char *dsi_path;
++
++    if (!qts) {
++        return;
++    }
++
++    lcdc_path = qom_find_child_path(qts, LCDC_QOM_TYPE);
++    dsi_path = qom_find_child_path(qts, DSI_QOM_TYPE);
++    g_assert_cmpstr(lcdc_path, ==, LCDC_QOM_ID_PATH);
++    g_assert_cmpstr(dsi_path, ==, DSI_QOM_ID_PATH);
++    assert_geometry(qts, lcdc_path, 466, 466, 0, 0);
++    assert_zero_panel_id_does_not_answer(qts, dsi_path);
++    g_free(lcdc_path);
++    g_free(dsi_path);
++    qtest_quit(qts);
++}
++
++static uint8_t q63_cw2215_read_register(QTestState *qts, uint8_t reg)
++{
++    qtest_writel(qts, I2C3_BASE + I2C_ENABLE, 1);
++    qtest_writel(qts, I2C3_BASE + I2C_TAR, 0x64);
++    qtest_writel(qts, I2C3_BASE + I2C_DATA_CMD, reg | I2C_CMD_STOP);
++    qtest_writel(qts, I2C3_BASE + I2C_DATA_CMD,
++                 I2C_CMD_READ | I2C_CMD_STOP);
++    return qtest_readl(qts, I2C3_BASE + I2C_DATA_CMD) & 0xFF;
++}
++
++static void test_q63_cw2215_default_state(void)
++{
++    QTestState *qts = start_best1700("q63");
++
++    if (!qts) {
++        return;
++    }
++
++    /* These values are the existing cw2215.c reset/read semantics. */
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0x00), ==, 0xA0);
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0x08), ==, 0x00);
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0x0B), ==, 0x80);
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0xA7), ==, 0x0C);
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0xAB), ==, 0x10);
++    qtest_quit(qts);
++}
++
++static void test_q64gl_keys_start_released(void)
++{
++    QTestState *qts = start_best1700("q64gl");
++    char *keys_path;
++    QDict *response;
++
++    if (!qts) {
++        return;
++    }
++    keys_path = qom_find_child_path(qts, "gpio-keys");
++    response = qtest_qmp(qts,
++        "{ 'execute': 'qom-get', 'arguments': { 'path': %s, "
++        "'property': 'active-low' } }", keys_path);
++    g_assert_true(qdict_haskey(response, "return"));
++    /* The wired Q64GL side key is active-low and idle high. */
++    g_assert_cmpuint(qdict_get_uint(response, "return") & 1, ==, 1);
++    qobject_unref(response);
++    g_free(keys_path);
++    qtest_quit(qts);
++}
++
++static void test_q64gl_cw2218_restart(void)
++{
++    QTestState *qts = start_best1700("q64gl");
++
++    if (!qts) {
++        return;
++    }
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0x00), ==, 0xA0);
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0x04), ==, 80);
++    const uint8_t modes[] = { 0x30, 0xF0, 0x30, 0x00 };
++    for (unsigned i = 0; i < G_N_ELEMENTS(modes); ++i) {
++        qtest_writel(qts, I2C3_BASE + I2C_DATA_CMD, 0x08);
++        qtest_writel(qts, I2C3_BASE + I2C_DATA_CMD, modes[i] | I2C_CMD_STOP);
++    }
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0x04), ==, 0xFF);
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0x04), ==, 0xFF);
++    g_assert_cmphex(q63_cw2215_read_register(qts, 0x04), ==, 80);
++    qtest_quit(qts);
++}
++
++int main(int argc, char **argv)
++{
++    g_test_init(&argc, &argv, NULL);
++    qtest_add_func("/best1700/q64gl/preview-geometry-wxn-panel",
++                   test_q64gl_preview_geometry_wxn_panel);
++    qtest_add_func("/best1700/q64gl/cw2218-restart", test_q64gl_cw2218_restart);
++    qtest_add_func("/best1700/q64gl/keys-start-released",
++                   test_q64gl_keys_start_released);
++    qtest_add_func("/best1700/q63/geometry-and-zero-panel-id",
++                   test_q63_geometry_and_zero_panel_id);
++    qtest_add_func("/best1700/q63/cw2215-default-state",
++                   test_q63_cw2215_default_state);
++    return g_test_run();
++}
+diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
+index 78b3010649..f804539af2 100644
+--- a/tests/qtest/meson.build
++++ b/tests/qtest/meson.build
+@@ -256,8 +256,9 @@ qtests_arm = \
+   (config_all_devices.has_key('CONFIG_CAN_FLEXCAN') ? ['flexcan-test'] : []) + \
+   (config_all_devices.has_key('CONFIG_STM32L4X5_SOC') and
+    config_all_devices.has_key('CONFIG_DM163')? ['dm163-test'] : []) + \
+-  ['arm-cpu-features',
+-   'boot-serial-test']
++   ['arm-cpu-features',
++    'best1700-test',
++    'boot-serial-test']
+ 
+ # TODO: once aarch64 TCG is fixed on ARM 32 bit host, make bios-tables-test unconditional
+ qtests_aarch64 = \

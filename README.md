@@ -1,0 +1,11 @@
+# Mirage Q64GL
+
+Experimental Xiaomi Watch Q64 (Q64GL) support for [Mirage](https://github.com/AstralSightStudios/Mirage) and [qemu-miwear](https://github.com/AstralSightStudios/qemu-miwear).
+
+**No watch firmware or device images are included.** Bring your own full Q64GL 4.200.026 OTA package and use it only in accordance with its license. See [Q64GL.md](Q64GL.md) for build and first-run instructions.
+
+This is an experimental emulator, not a hardware specification. Display rendering is not fully correct, and equivalence to real hardware has not been verified. The side button is not currently implemented. The companion core is not included, so Bluetooth pairing, watchface management and app installation are unavailable. Start Q64GL with the documented CLI command before opening the application; the application's normal Boot action is not supported for Q64GL. The documented build targets Apple Silicon macOS; other platforms have not been tested for Q64GL. This Q64GL-focused distribution excludes upstream device-derived binding templates and rejects NAND device provisioning; other Mirage device profiles are not supported here.
+
+Mirage is distributed under the GNU Affero General Public License v3; see [LICENSE](LICENSE). QEMU and other dependencies retain their own licenses and copyright notices. This project is not affiliated with Xiaomi.
+
+No prebuilt application is provided; the upstream CI workflow is disabled because it does not apply the Q64GL QEMU patch.
