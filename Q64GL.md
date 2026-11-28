@@ -141,12 +141,9 @@ DEVICE="$(basename "$(dirname "${devices[0]}")")"
 To stop the test device, quit the application and run `"$CLI" shutdown
 "$DEVICE"` in the same shell. To restart it, run `"$CLI" boot-q64gl-local
 "$DEVICE"` before launching the application. The application's normal Boot
-action does not support Q64GL. The first boot may take several minutes. A
-black-screen startup stall has also been observed; its cause is not yet known.
-If it remains black, shut down the test device and try starting it again.
+action does not support Q64GL. The first boot may take several minutes.
 
-The build and first-run sequence has been exercised from a clean local clone
-using a user-supplied OTA. The initial start stalled once during testing;
-after a shutdown and restart, the app displayed the tutorial and a click in
-the app generated guest touch events. The environment and output directory
-names used during validation differed from the examples above.
+Mirage uses single-threaded QEMU TCG for Q64GL to avoid a startup stall
+observed with parallel guest execution. This is an emulator compatibility
+workaround, not a fix for the underlying timing issue. If the display goes
+dark after boot, press Crown or click the display to wake it.
