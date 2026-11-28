@@ -6,16 +6,19 @@ you must provide your own full OTA archive and comply with its license.
 
 ## Build prerequisites
 
-The tested host is Apple Silicon macOS with Xcode 27 and the macOS 26 SDK,
-Python 3, Ninja, pkg-config, GLib and pixman. Install these
-tools separately; network access is required for the pinned Swift, Rust and
-QEMU dependencies. This project has not been validated on other hosts.
+The tested host is Apple Silicon macOS with Xcode 27 and the macOS 27.0 SDK.
+The Mirage app deployment target is macOS 26.0. Install Python 3, Ninja,
+pkg-config, GLib and pixman separately; use a library installation prefix
+without spaces so the QEMU bundler can read the library paths. Network access
+is required for the Swift and QEMU dependencies. No Rust toolchain is needed.
+This project has not been validated on other hosts.
 
 Use Bash from a checkout on the volume where you want build outputs. The
 following environment puts the dependency caches, temporary files, SwiftPM
 configuration and Xcode package checkouts in that checkout. These variables
 do not relocate already-installed system tools; install those prerequisites
-to your chosen volume separately if necessary.
+to your chosen volume separately if necessary. Xcode still manages its own
+system SDK metadata cache.
 
 ```bash
 set -euo pipefail

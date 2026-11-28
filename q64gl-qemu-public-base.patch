@@ -1,8 +1,15 @@
 diff --git a/chardev/char.c b/chardev/char.c
-index 22e5bae388..9f370132e7 100644
+index 22e5bae..d50def3 100644
 --- a/chardev/char.c
 +++ b/chardev/char.c
-@@ -147,6 +147,7 @@ static int qemu_chr_write_buffer(Chardev *s,
+@@ -1,4 +1,6 @@
+ /*
++ * Modified for Mirage Q64GL on 2026-11-29.
++ *
+  * QEMU System Emulator
+  *
+  * Copyright (c) 2003-2008 Fabrice Bellard
+@@ -147,6 +149,7 @@ static int qemu_chr_write_buffer(Chardev *s,
  {
      ChardevClass *cc = CHARDEV_GET_CLASS(s);
      int res = 0;
@@ -10,7 +17,7 @@ index 22e5bae388..9f370132e7 100644
      *offset = 0;
  
      qemu_mutex_lock(&s->chr_write_lock);
-@@ -154,6 +155,13 @@ static int qemu_chr_write_buffer(Chardev *s,
+@@ -154,6 +157,13 @@ static int qemu_chr_write_buffer(Chardev *s,
      retry:
          res = cc->chr_write(s, buf + *offset, len - *offset);
          if (res < 0 && errno == EAGAIN && write_all) {
@@ -24,7 +31,7 @@ index 22e5bae388..9f370132e7 100644
              if (qemu_in_coroutine()) {
                  qemu_co_sleep_ns(QEMU_CLOCK_REALTIME, 100000);
              } else {
-@@ -171,7 +179,11 @@ static int qemu_chr_write_buffer(Chardev *s,
+@@ -171,7 +181,11 @@ static int qemu_chr_write_buffer(Chardev *s,
              break;
          }
      }
@@ -38,10 +45,17 @@ index 22e5bae388..9f370132e7 100644
           * If some data was written by backend, we should
           * only log what was actually written. This method
 diff --git a/hw/arm/bes_board.c b/hw/arm/bes_board.c
-index 3ebe130700..a7c9fa4b94 100644
+index 3ebe130..e827bbf 100644
 --- a/hw/arm/bes_board.c
 +++ b/hw/arm/bes_board.c
-@@ -514,6 +514,27 @@ static const BesBoard bes_boards[] = {
+@@ -1,4 +1,6 @@
+ /*
++ * Modified for Mirage Q64GL on 2026-11-29.
++ *
+  * Xiaomi Vela devices on BES chips: board profiles, the SoC registry and
+  * the "miwear" / "best1503" / "best1700" machines (see bes_board.h)
+  *
+@@ -514,6 +516,27 @@ static const BesBoard bes_boards[] = {
              { "down", Q_KEY_CODE_PGDN, 113, true },
          },
      },
@@ -70,10 +84,17 @@ index 3ebe130700..a7c9fa4b94 100644
  
  /* machine-level facts of each chip (the SoCs register their code later) */
 diff --git a/hw/arm/best1700.c b/hw/arm/best1700.c
-index ce2edd05d0..7b238e9861 100644
+index ce2edd0..5855b2a 100644
 --- a/hw/arm/best1700.c
 +++ b/hw/arm/best1700.c
-@@ -68,6 +68,7 @@
+@@ -1,4 +1,6 @@
+ /*
++ * Modified for Mirage Q64GL on 2026-11-29.
++ *
+  * BEST1700 SoC —— q63 AP 固件（Vela/NuttX）模拟（machine 与板级 profile
+  * 见 bes_board.c）
+  *
+@@ -68,6 +70,7 @@
  #include "hw/sd/sd.h"
  #include "system/blockdev.h"
  #include "system/block-backend.h"
@@ -81,7 +102,7 @@ index ce2edd05d0..7b238e9861 100644
  #include "hw/core/irq.h"
  #include "hw/misc/unimp.h"
  #include "chardev/char-fe.h"
-@@ -853,6 +854,7 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
+@@ -853,6 +856,7 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
      object_property_set_link(OBJECT(rom), "memory", OBJECT(&view),
                               &error_fatal);
      qdev_prop_set_uint32(rom, "flash-size", BEST1700_BTH_FLASH_SIZE);
@@ -89,7 +110,7 @@ index ce2edd05d0..7b238e9861 100644
      sysbus_realize_and_unref(SYS_BUS_DEVICE(rom), &error_fatal);
      memory_region_add_subregion_overlap(&view, 0x03000000,
          sysbus_mmio_get_region(SYS_BUS_DEVICE(rom), 0), 1);
-@@ -1297,9 +1299,12 @@ static void best1700_init(MachineState *machine, BesImage *img,
+@@ -1297,9 +1301,12 @@ static void best1700_init(MachineState *machine, BesImage *img,
  
          /* 板级 I2C 器件（profile） */
          if (board->gauge.type) {
@@ -105,7 +126,7 @@ index ce2edd05d0..7b238e9861 100644
          }
          if (board->charger.type) {
              I2CBus *bus = ap_i2c_bus[board->charger.bus];
-@@ -1377,8 +1382,12 @@ static void best1700_init(MachineState *machine, BesImage *img,
+@@ -1377,8 +1384,12 @@ static void best1700_init(MachineState *machine, BesImage *img,
          DeviceState *dsi = qdev_new(TYPE_BEST1700_DSI);
          DeviceState *te_split = qdev_new(TYPE_SPLIT_IRQ);
  
@@ -118,7 +139,7 @@ index ce2edd05d0..7b238e9861 100644
          sysbus_realize_and_unref(SYS_BUS_DEVICE(lcdc), &error_fatal);
          best1700_map(SYS_BUS_DEVICE(lcdc), 0, BEST1700_LCDC_BASE);
          sysbus_connect_irq(SYS_BUS_DEVICE(lcdc), 0,
-@@ -1386,6 +1395,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
+@@ -1386,6 +1397,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
  
          object_property_set_link(OBJECT(dsi), "panel", OBJECT(lcdc),
                                   &error_fatal);
@@ -127,10 +148,17 @@ index ce2edd05d0..7b238e9861 100644
          best1700_map(SYS_BUS_DEVICE(dsi), 0, BEST1700_DSI0_BASE);
          sysbus_connect_irq(SYS_BUS_DEVICE(dsi), 0,
 diff --git a/hw/misc/bes_ispi.c b/hw/misc/bes_ispi.c
-index 315652e7d1..a837dd5fb9 100644
+index 315652e..62e71cf 100644
 --- a/hw/misc/bes_ispi.c
 +++ b/hw/misc/bes_ispi.c
-@@ -85,6 +85,7 @@
+@@ -1,4 +1,6 @@
+ /*
++ * Modified for Mirage Q64GL on 2026-11-29.
++ *
+  * BES ISPI (Internal SPI) master + PMU slave model for best1700
+  *
+  * 实证来源（contest2026 best1700_ep BSP，libnx_bestbsp_ap.a）：
+@@ -85,6 +87,7 @@
   */
  
  #include "qemu/osdep.h"
@@ -139,10 +167,17 @@ index 315652e7d1..a837dd5fb9 100644
  #include "hw/core/irq.h"
  #include "hw/core/qdev-properties.h"
 diff --git a/hw/misc/best1700_bthrom.c b/hw/misc/best1700_bthrom.c
-index 24370f1ca0..aebec14c5a 100644
+index 24370f1..b51e4e9 100644
 --- a/hw/misc/best1700_bthrom.c
 +++ b/hw/misc/best1700_bthrom.c
-@@ -66,7 +66,7 @@ enum {
+@@ -1,4 +1,6 @@
+ /*
++ * Modified for Mirage Q64GL on 2026-11-29.
++ *
+  * BES best1700 BTH core boot ROM stand-in
+  *
+  * The sensor hub firmware the BTHC0 core runs (vela_sensor.bin) calls into
+@@ -66,7 +68,7 @@ enum {
      F_MEMSET = 1, F_MEMCHR, F_MEMCPY, F_MEMMOVE, F_STRCMP, F_STRLEN,
      F_TRACE, F_MS_TO_TICKS, F_US_TO_TICKS, F_DELAY, F_FLASH_SIZE,
      F_XTAL_HZ, F_SYSTICK_HZ, F_SLOW_CALIB, F_FLASH_GEOMETRY,
@@ -151,7 +186,7 @@ index 24370f1ca0..aebec14c5a 100644
  };
  
  typedef struct RomEntry {
-@@ -130,6 +130,68 @@ static const RomEntry rom_entries[] = {
+@@ -130,6 +132,68 @@ static const RomEntry rom_entries[] = {
      { 0x03005e08, ROM_HC, F_OTHER, "cb_03005e08" },
  };
  
@@ -220,7 +255,7 @@ index 24370f1ca0..aebec14c5a 100644
  /* ---- Thumb encoding ---- */
  
  static void rom_put16(uint8_t *rom, uint32_t off, uint16_t hw)
-@@ -163,6 +225,8 @@ static void bthrom_build(Best1700BthRomState *s, uint8_t *rom)
+@@ -163,6 +227,8 @@ static void bthrom_build(Best1700BthRomState *s, uint8_t *rom)
  {
      uint32_t d = ROM_DISPATCH;
      unsigned i;
@@ -229,7 +264,7 @@ index 24370f1ca0..aebec14c5a 100644
  
      for (i = 0; i < ROM_SIZE; i += 2) {
          rom_put16(rom, i, 0xDEFE);              /* udf #0xfe */
-@@ -186,8 +250,8 @@ static void bthrom_build(Best1700BthRomState *s, uint8_t *rom)
+@@ -186,8 +252,8 @@ static void bthrom_build(Best1700BthRomState *s, uint8_t *rom)
      rom_put16(rom, d + 0x0E, 0xBF00);
      stl_le_p(rom + d + 0x10, s->hc_base);
  
@@ -240,7 +275,7 @@ index 24370f1ca0..aebec14c5a 100644
          uint32_t off = e->addr - s->rom_base;
  
          switch (e->kind) {
-@@ -414,13 +478,15 @@ static void bthrom_trace(Best1700BthRomState *s, uint32_t args)
+@@ -414,13 +480,15 @@ static void bthrom_trace(Best1700BthRomState *s, uint32_t args)
  static void bthrom_call(Best1700BthRomState *s, unsigned idx)
  {
      const RomEntry *e;
@@ -258,7 +293,7 @@ index 24370f1ca0..aebec14c5a 100644
      r0 = g_ld32(s, a);
      r1 = g_ld32(s, a + 4);
      r2 = g_ld32(s, a + 8);
-@@ -476,6 +542,32 @@ static void bthrom_call(Best1700BthRomState *s, unsigned idx)
+@@ -476,6 +544,32 @@ static void bthrom_call(Best1700BthRomState *s, unsigned idx)
      case F_STRLEN:
          ret = g_strlen(s, r0);
          break;
@@ -291,7 +326,7 @@ index 24370f1ca0..aebec14c5a 100644
      case F_TRACE:
          bthrom_trace(s, a);
          break;
-@@ -579,7 +671,8 @@ static const Property bthrom_props[] = {
+@@ -579,7 +673,8 @@ static const Property bthrom_props[] = {
      DEFINE_PROP_UINT32("rom-base", Best1700BthRomState, rom_base, 0x03000000),
      DEFINE_PROP_UINT32("hc-base", Best1700BthRomState, hc_base, 0x5FFFF000),
      DEFINE_PROP_UINT32("flash-size", Best1700BthRomState, flash_size,
@@ -302,10 +337,17 @@ index 24370f1ca0..aebec14c5a 100644
  
  static void bthrom_class_init(ObjectClass *klass, const void *data)
 diff --git a/hw/misc/cw2215.c b/hw/misc/cw2215.c
-index a8a6014f0a..007901cc70 100644
+index a8a6014..0b8ccde 100644
 --- a/hw/misc/cw2215.c
 +++ b/hw/misc/cw2215.c
-@@ -60,6 +60,9 @@ struct CW2215State {
+@@ -1,4 +1,6 @@
+ /*
++ * Modified for Mirage Q64GL on 2026-11-29.
++ *
+  * CellWise CW2215 battery fuel gauge (I2C, CW221x family)
+  *
+  * Register map of the CW221x family (CellWise datasheet; same layout as
+@@ -60,6 +62,9 @@ struct CW2215State {
      uint8_t regs[256];
      uint8_t ptr;
      bool ptr_set;               /* first byte of a write transfer seen */
@@ -315,7 +357,7 @@ index a8a6014f0a..007901cc70 100644
  
      uint32_t voltage_mv;
      uint32_t soc;
-@@ -80,6 +83,10 @@ static uint8_t cw2215_reg(CW2215State *s, uint8_t reg)
+@@ -80,6 +85,10 @@ static uint8_t cw2215_reg(CW2215State *s, uint8_t reg)
      case CW_VCELL_H + 1:
          return vcell;
      case CW_SOC_INT:
@@ -326,7 +368,7 @@ index a8a6014f0a..007901cc70 100644
          return MIN(s->soc, 100);
      case CW_SOC_DECIMAL:
          return 0;
-@@ -133,6 +140,17 @@ static int cw2215_send(I2CSlave *i2c, uint8_t data)
+@@ -133,6 +142,17 @@ static int cw2215_send(I2CSlave *i2c, uint8_t data)
          return 0;
      }
      trace_cw2215_write(s->ptr, data);
@@ -344,7 +386,7 @@ index a8a6014f0a..007901cc70 100644
      s->regs[s->ptr++] = data;
      return 0;
  }
-@@ -148,6 +166,8 @@ static void cw2215_reset(DeviceState *dev)
+@@ -148,6 +168,8 @@ static void cw2215_reset(DeviceState *dev)
      s->regs[CW_FW_VERSION] = 0x10;
      s->ptr = 0;
      s->ptr_set = false;
@@ -353,7 +395,7 @@ index a8a6014f0a..007901cc70 100644
  }
  
  static const Property cw2215_props[] = {
-@@ -155,6 +175,7 @@ static const Property cw2215_props[] = {
+@@ -155,6 +177,7 @@ static const Property cw2215_props[] = {
      DEFINE_PROP_UINT32("soc", CW2215State, soc, 80),
      DEFINE_PROP_INT32("temp", CW2215State, temp, 25),
      DEFINE_PROP_UINT32("soh", CW2215State, soh, 100),
@@ -362,10 +404,17 @@ index a8a6014f0a..007901cc70 100644
  
  static void cw2215_class_init(ObjectClass *klass, const void *data)
 diff --git a/include/hw/misc/best1700_bthrom.h b/include/hw/misc/best1700_bthrom.h
-index 1880d0e584..a15c4c262d 100644
+index 1880d0e..8eb08d8 100644
 --- a/include/hw/misc/best1700_bthrom.h
 +++ b/include/hw/misc/best1700_bthrom.h
-@@ -23,6 +23,7 @@ struct Best1700BthRomState {
+@@ -1,4 +1,6 @@
+ /*
++ * Modified for Mirage Q64GL on 2026-11-29.
++ *
+  * BES best1700 BTH core boot ROM stand-in
+  *
+  * This code is licensed under the GPL version 2 or later.
+@@ -23,6 +25,7 @@ struct Best1700BthRomState {
      uint32_t rom_base;
      uint32_t hc_base;
      uint32_t flash_size;
@@ -373,13 +422,37 @@ index 1880d0e584..a15c4c262d 100644
  
      uint32_t args;              /* set by the dispatcher's STRD */
      GString *line;              /* trace output not yet ended by '\n' */
+diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
+index 78b3010..1425799 100644
+--- a/tests/qtest/meson.build
++++ b/tests/qtest/meson.build
+@@ -1,3 +1,5 @@
++# Modified for Mirage Q64GL on 2026-11-29.
++
+ slow_qtests = {
+   'ahci-test': 150,
+   'aspeed_smc-test': 360,
+@@ -256,8 +258,9 @@ qtests_arm = \
+   (config_all_devices.has_key('CONFIG_CAN_FLEXCAN') ? ['flexcan-test'] : []) + \
+   (config_all_devices.has_key('CONFIG_STM32L4X5_SOC') and
+    config_all_devices.has_key('CONFIG_DM163')? ['dm163-test'] : []) + \
+-  ['arm-cpu-features',
+-   'boot-serial-test']
++   ['arm-cpu-features',
++    'best1700-test',
++    'boot-serial-test']
+ 
+ # TODO: once aarch64 TCG is fixed on ARM 32 bit host, make bios-tables-test unconditional
+ qtests_aarch64 = \
 diff --git a/tests/qtest/best1700-test.c b/tests/qtest/best1700-test.c
 new file mode 100644
-index 0000000000..c7252f5ff5
+index 0000000..1ba5074
 --- /dev/null
 +++ b/tests/qtest/best1700-test.c
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,265 @@
 +/*
++ * Added for Mirage Q64GL on 2026-11-29.
++ *
 + * QTests for BES BEST1700 board profiles and display wiring.
 + *
 + * This code is licensed under the GPL version 2 or later.
@@ -642,19 +715,3 @@ index 0000000000..c7252f5ff5
 +                   test_q63_cw2215_default_state);
 +    return g_test_run();
 +}
-diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
-index 78b3010649..f804539af2 100644
---- a/tests/qtest/meson.build
-+++ b/tests/qtest/meson.build
-@@ -256,8 +256,9 @@ qtests_arm = \
-   (config_all_devices.has_key('CONFIG_CAN_FLEXCAN') ? ['flexcan-test'] : []) + \
-   (config_all_devices.has_key('CONFIG_STM32L4X5_SOC') and
-    config_all_devices.has_key('CONFIG_DM163')? ['dm163-test'] : []) + \
--  ['arm-cpu-features',
--   'boot-serial-test']
-+   ['arm-cpu-features',
-+    'best1700-test',
-+    'boot-serial-test']
- 
- # TODO: once aarch64 TCG is fixed on ARM 32 bit host, make bios-tables-test unconditional
- qtests_aarch64 = \
