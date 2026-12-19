@@ -1,0 +1,288 @@
+diff --git a/hw/arm/bes_board.c b/hw/arm/bes_board.c
+index 007513fc60..eb3f519ee2 100644
+--- a/hw/arm/bes_board.c
++++ b/hw/arm/bes_board.c
+@@ -526,8 +526,16 @@ static const BesBoard bes_boards[] = {
+         .panel_x_offset = 0,
+         .panel_y_offset = 0,
+         .lcd_te_gpio = -1,
+-        /* The DCS panel ID is unknown; zero leaves ID reads unanswered. */
+-        .dsi_panel_id = 0,
++        .dsi_panel_id = 0x100154,
++        .touch = { .type = TYPE_RAYDIUM_TS, .bus = 0, .addr = 0x39, .irq_gpio = 75, .reset_gpio = -1, .part_no = 0x070E4100 },
++        .gauge = { TYPE_CW2215, 3, 0x64, -1 },
++        .charger = { TYPE_SGM41551, 3, 0x6B, -1 },
++        .battery = { .pmu_ac_on = true },
++        .gpadc_mv = { [2] = 250, [3] = 250, [5] = 250, [6] = 800 },
++        .keys = {
++            { "home", Q_KEY_CODE_HOME, 114, true },
++            { "down", Q_KEY_CODE_PGDN, 164, true },
++        },
+     },
+     {
+         .name = "r62",
+diff --git a/hw/arm/best1700.c b/hw/arm/best1700.c
+index c27cc29dc7..0dbc8d5ef8 100644
+--- a/hw/arm/best1700.c
++++ b/hw/arm/best1700.c
+@@ -829,6 +829,9 @@ static uint32_t best1700_bth_rom_rev(const char *image, gsize len)
+         if (target == 0x03003044) {
+             return 1;
+         }
++        if (target == 0x030031d4) {
++            return 2;
++        }
+     }
+     return 0;
+ }
+diff --git a/hw/input/raydium_ts.c b/hw/input/raydium_ts.c
+index fa141a79db..7715cc540e 100644
+--- a/hw/input/raydium_ts.c
++++ b/hw/input/raydium_ts.c
+@@ -75,6 +75,7 @@ struct RaydiumTsState {
+     /* properties */
+     uint32_t width;
+     uint32_t height;
++    uint32_t fw_version;
+ 
+     /* I2C state */
+     uint8_t write_buf[16];
+@@ -84,6 +85,10 @@ struct RaydiumTsState {
+     bool is_extended;
+     uint8_t read_idx;
+     bool reading_report;
++    bool mcu_held;
++    uint8_t fw_state_214;
++    uint32_t reg_20000000;
++    uint32_t reg_40000000;
+ 
+     /* event queue */
+     RaydiumEvent q[RAYDIUM_QUEUE];
+@@ -201,7 +206,34 @@ static int raydium_ts_send(I2CSlave *i2c, uint8_t data)
+                       (s->write_buf[2] << 8) |
+                       (s->write_buf[3] << 16) |
+                       (s->write_buf[4] << 24);
++        if (s->reg_addr == 0x40000004) {
++            s->mcu_held = true;
++            s->fw_state_214 = 0x82;
++        }
+         trace_raydium_ts_write(s->reg_addr, 0);
++    } else if (s->is_extended && s->write_len == 10) {
++        uint32_t val = s->write_buf[6] |
++                       (s->write_buf[7] << 8) |
++                       (s->write_buf[8] << 16) |
++                       (s->write_buf[9] << 24);
++        if (s->reg_addr == 0x20000000) {
++            s->reg_20000000 = val;
++        } else if (s->reg_addr == 0x20000204 && (val & 0xFF) == 0x01) {
++            s->fw_state_214 = 0xFF;
++        } else if (s->reg_addr == 0x20000214) {
++            if ((val & 0xFF) == 0xA8) {
++                s->fw_state_214 = 0x82;
++            }
++        } else if (s->reg_addr == 0x20000218 && (val & 0xFF) == 0x01) {
++            if (s->fw_state_214 == 0x82) {
++                s->fw_state_214 = 0x81;
++            }
++        } else if (s->reg_addr == 0x40000000) {
++            s->reg_40000000 = val;
++        } else if (s->reg_addr == 0x50000918 && (val & 0x10)) {
++            s->mcu_held = false;
++        }
++        trace_raydium_ts_write(s->reg_addr, val);
+     }
+     return 0;
+ }
+@@ -244,13 +276,35 @@ static uint8_t raydium_ts_recv(I2CSlave *i2c)
+             }
+             break;
+         case 0x50000918:
+-            /* firmware state: bit 14 = running, reports available */
+-            byte = s->read_idx == 1 ? 0x40 : 0x00;
++            /* firmware state: bit 14 = running, bit 13 = MCU held */
++            byte = s->read_idx == 1 ? (0x40 | (s->mcu_held ? 0x20 : 0x00)) : 0x00;
++            break;
++        case 0x20000000:
++            byte = s->read_idx < 4 ? (s->reg_20000000 >> (s->read_idx * 8)) & 0xFF : 0x00;
++            break;
++        case 0x20000208:
++            byte = s->read_idx == 0 ? 0x02 : 0x00;
++            break;
++        case 0x2000020C:
++            byte = s->read_idx == 0 ? 0x06 : 0x00;
++            break;
++        case 0x20000210:
++            byte = s->read_idx == 0 ? 0xA8 : 0x00;
++            break;
++        case 0x20000214:
++            byte = s->read_idx == 0 ? (s->fw_state_214 ? s->fw_state_214 : 0xFF) : 0x00;
++            break;
++        case 0x40000000:
++            byte = s->read_idx < 4 ? (s->reg_40000000 >> (s->read_idx * 8)) & 0xFF : 0x00;
+             break;
+         case 0x5000093C:
+             /* calibration (CC) data present */
+             byte = s->read_idx == 0 ? 0x01 : 0x00;
+             break;
++        case 0x5000094C:
++            /* PRAM CRC status: byte 3 == 0x80 means CRC calculation done */
++            byte = s->read_idx == 3 ? 0x80 : 0x00;
++            break;
+         default:
+             byte = 0;
+             break;
+@@ -259,14 +313,8 @@ static uint8_t raydium_ts_recv(I2CSlave *i2c)
+     } else {
+         switch (s->reg8) {
+         case 0x06:
+-            /* Firmware version: 0x000F1804 */
+-            switch (s->read_idx) {
+-            case 0: byte = 0x04; break;
+-            case 1: byte = 0x18; break;
+-            case 2: byte = 0x0F; break;
+-            case 3: byte = 0x00; break;
+-            default: byte = 0x00; break;
+-            }
++            /* Firmware version (little-endian 32-bit, default 0x000F1804) */
++            byte = s->read_idx < 4 ? (s->fw_version >> (s->read_idx * 8)) & 0xFF : 0x00;
+             break;
+         case 0x08:
+             /* Display resolution: width, height */
+@@ -425,6 +473,7 @@ static void raydium_ts_init(Object *obj)
+ static const Property raydium_ts_props[] = {
+     DEFINE_PROP_UINT32("width", RaydiumTsState, width, 466),
+     DEFINE_PROP_UINT32("height", RaydiumTsState, height, 466),
++    DEFINE_PROP_UINT32("part-no", RaydiumTsState, fw_version, 0x000F1804),
+ };
+ 
+ static void raydium_ts_class_init(ObjectClass *klass, const void *data)
+diff --git a/hw/misc/bes_ispi.c b/hw/misc/bes_ispi.c
+index 7457f6dc20..5ca511d966 100644
+--- a/hw/misc/bes_ispi.c
++++ b/hw/misc/bes_ispi.c
+@@ -147,6 +147,13 @@ static void bes_ispi_tx(BesIspiState *s, uint32_t value, unsigned size)
+                             reg == PMU_REG_GPIO_IRQ1)) {
+                     v = s->pmu_gpio_isr >>
+                         (reg == PMU_REG_GPIO_IRQ1 ? 16 : 0);
++                } else if (ISPI_CS(s) == ISPI_CS_PMU && reg == 0x50) {
++                    /* GPADC conversion ready for all channels */
++                    v |= 0xFF;
++                } else if (ISPI_CS(s) == ISPI_CS_PMU &&
++                           reg >= 0x56 && reg <= 0x5D) {
++                    /* GPADC channel data: mid-scale room-temperature code */
++                    v = 1900;
+                 }
+                 s->rx = (uint32_t)v << 2;
+                 qemu_log_mask(LOG_UNIMP, "bes.ispi: cs%u read reg 0x%03x -> "
+diff --git a/hw/misc/bes_lcdc.c b/hw/misc/bes_lcdc.c
+index 02e121a213..44b879121c 100644
+--- a/hw/misc/bes_lcdc.c
++++ b/hw/misc/bes_lcdc.c
+@@ -363,6 +363,26 @@ static void bes_lcdc_compose(BesLcdcState *s)
+                 lx >= ow) {
+                 continue;
+             }
++            /* Skip unrendered double-buffer flips (e.g. q64gl fb1) that are
++             * all-zero at sample points when gram already holds a frame. */
++            if (l == 0 && y == ly && lh >= 400 && lw >= 300) {
++                uint32_t fb_base = lcdc_reg(s, r->fb);
++                uint32_t s0 = 0, s1 = 0, s2 = 0;
++                address_space_read(&address_space_memory,
++                                   fb_base + (lh / 4) * stride + (lw / 2) * bpp,
++                                   MEMTXATTRS_UNSPECIFIED, &s0, 3);
++                address_space_read(&address_space_memory,
++                                   fb_base + (lh / 2) * stride + (lw / 2) * bpp,
++                                   MEMTXATTRS_UNSPECIFIED, &s1, 3);
++                address_space_read(&address_space_memory,
++                                   fb_base + (3 * lh / 4) * stride + (lw / 2) * bpp,
++                                   MEMTXATTRS_UNSPECIFIED, &s2, 3);
++                if (!s0 && !s1 && !s2 && s->gram[s->panel_h / 2 * s->panel_w + s->panel_w / 2]) {
++                    g_free(src);
++                    g_free(line);
++                    return;
++                }
++            }
+             x0 = lx;
+             x1 = MIN(lx + lw, ow);
+             address_space_read(&address_space_memory,
+diff --git a/hw/misc/best1700_bthrom.c b/hw/misc/best1700_bthrom.c
+index e63ea2c2ee..8c03606b98 100644
+--- a/hw/misc/best1700_bthrom.c
++++ b/hw/misc/best1700_bthrom.c
+@@ -189,6 +189,65 @@ static const RomEntry rom_entries_v1[] = {
+     { 0x030066fc, ROM_WFI, 0, "hal_sleep_enter" },
+ };
+ 
++/*
++ * Revision-2 BTH mask ROM (observed in q64gl 4.200.084 vela_sensor.bin;
++ * entry points derived from the firmware's 0x03xxxxxx veneers).
++ */
++static const RomEntry rom_entries_v2[] = {
++    { 0x03000440, ROM_HC, F_MEMCHR, "memchr" },
++    { 0x030004e0, ROM_HC, F_MEMCPY, "memcpy" },
++    { 0x03000634, ROM_HC, F_MEMSET, "memset" },
++    { 0x030006e0, ROM_HC, F_MEMMOVE, "memmove" },
++    { 0x0300071c, ROM_HC, F_STRCMP, "strcmp" },
++    { 0x030008d8, ROM_HC, F_STRCPY, "strcpy" },
++    { 0x03000a00, ROM_HC, F_STRLEN, "strlen" },
++    { 0x03000f90, ROM_HC, F_FLASH_GEOMETRY, "hal_norflash_get_geometry" },
++    { 0x03001020, ROM_HC, F_OTHER, "rom_03001020" },
++    { 0x030011a0, ROM_HC, F_OTHER, "rom_030011a0" },
++    { 0x030013f4, ROM_HC, F_OTHER, "rom_030013f4" },
++    { 0x03001410, ROM_HC, F_OTHER, "rom_03001410" },
++    { 0x0300144c, ROM_HC, F_FLASH_SIZE, "hal_norflash_get_size" },
++    { 0x0300145c, ROM_HC, F_OTHER, "hal_norflash_open" },
++    { 0x030019b8, ROM_HC, F_OTHER, "flash_cb_030019b8" },
++    { 0x03001af4, ROM_HC, F_OTHER, "flash_cb_03001af4" },
++    { 0x0300289c, ROM_HC, F_TRACE, "hal_trace_printf" },
++    { 0x03002918, ROM_INT_LOCK, 0, "int_lock" },
++    { 0x03002926, ROM_INT_UNLOCK, 0, "int_unlock" },
++    { 0x03002930, ROM_HC, F_OTHER, "rom_03002930" },
++    { 0x0300293c, ROM_HC, F_OTHER, "rom_0300293c" },
++    { 0x03002960, ROM_HC, F_OTHER, "rom_03002960" },
++    { 0x03002cc0, ROM_INT_LOCK, 0, "lock" },
++    { 0x03002ce8, ROM_INT_UNLOCK, 0, "unlock" },
++    { 0x03002d0c, ROM_RET, 0, "init_a" },
++    { 0x03002d0e, ROM_RET, 0, "init_b" },
++    { 0x03002d72, ROM_HC, F_OTHER, "rom_03002d72" },
++    { 0x03002e2c, ROM_HC, F_XTAL_HZ, "hal_cmu_get_crystal_freq" },
++    { 0x03002e34, ROM_HC, F_SYSTICK_HZ, "hal_sys_timer_systick_hz" },
++    { 0x03002e3c, ROM_HC, F_OTHER, "rom_03002e3c" },
++    { 0x03002e4e, ROM_RET0, 0, "hal_sleep_check" },
++    { 0x03002ea4, ROM_HC, F_OTHER, "rom_03002ea4" },
++    { 0x03002fb4, ROM_TIMER_GET, 0, "hal_sys_timer_get" },
++    { 0x03002fc0, ROM_HC, F_OTHER, "rom_03002fc0" },
++    { 0x03002fcc, ROM_HC, F_DELAY, "hal_sys_timer_delay" },
++    { 0x03002fe0, ROM_HC, F_DELAY, "delay_us" },
++    { 0x0300316c, ROM_HC, F_OTHER, "rom_0300316c" },
++    { 0x030031a0, ROM_HC, F_MS_TO_TICKS, "ms_to_ticks" },
++    { 0x030031d4, ROM_HC, F_US_TO_TICKS, "us_to_ticks" },
++    { 0x03003210, ROM_HC, F_OTHER, "rom_03003210" },
++    { 0x0300482c, ROM_HC, F_OTHER, "rom_0300482c" },
++    { 0x0300499c, ROM_HC, F_OTHER, "norflash_api_register" },
++    { 0x03004d98, ROM_HC, F_OTHER, "rom_03004d98" },
++    { 0x03004df8, ROM_HC, F_OTHER, "rom_03004df8" },
++    { 0x03004e04, ROM_HC, F_OTHER, "rom_03004e04" },
++    { 0x03004e16, ROM_HC, F_OTHER, "rom_03004e16" },
++    { 0x03004e44, ROM_HC, F_OTHER, "rom_03004e44" },
++    { 0x03005030, ROM_HC, F_OTHER, "rom_03005030" },
++    { 0x03006148, ROM_HC, F_SLOW_CALIB, "slow_timer_calib" },
++    { 0x030061b0, ROM_HC, F_DELAY, "delay_us2" },
++    { 0x03006330, ROM_HC, F_OTHER, "cb_03006330" },
++    { 0x030063f0, ROM_WFI, 0, "hal_sleep_enter" },
++};
++
+ static const RomEntry *bthrom_entries(const Best1700BthRomState *s,
+                                       size_t *count)
+ {
+@@ -196,6 +255,10 @@ static const RomEntry *bthrom_entries(const Best1700BthRomState *s,
+         *count = ARRAY_SIZE(rom_entries_v1);
+         return rom_entries_v1;
+     }
++    if (s->rom_rev == 2) {
++        *count = ARRAY_SIZE(rom_entries_v2);
++        return rom_entries_v2;
++    }
+     *count = ARRAY_SIZE(rom_entries);
+     return rom_entries;
+ }

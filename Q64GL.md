@@ -1,8 +1,32 @@
 # Q64GL development notes
 
 This is an experimental emulator configuration for Xiaomi Watch Q64 firmware
-4.200.026, not a description of physical hardware. Firmware is not included;
-you must provide your own full OTA archive and comply with its license.
+4.200.084 (and legacy 4.200.026), not a description of physical hardware.
+Firmware is not included; you must provide your own full OTA archive and comply
+with its license.
+
+## 4.200.084 QEMU changes (`q64gl-4.200.084-qemu.patch`)
+
+Based on `AstralSightStudios/qemu-miwear` `dp-1700-exp` commit `492a2fb92b`:
+
+- `hw/arm/best1700.c` & `hw/misc/best1700_bthrom.c`: Added `rom_rev = 2`
+  detection (`target == 0x030031d4`) and `rom_entries_v2[]` (53 veneers +
+  5 callbacks) for `4.200.084` `vela_sensor.bin`.
+- `hw/arm/bes_board.c`: Configured `q64gl` with `dsi_panel_id = 0x100154`,
+  `CW2215` gauge (I2C3 `0x64`), `SGM41551` charger (I2C3 `0x6B`), `battery`,
+  `gpadc_mv`, `raydium_ts` (`irq_gpio = 75`, `part_no = 0x070E4100`), and
+  `keys` (`home = 114`, `down = 164`).
+- `hw/misc/bes_lcdc.c`: Skips unrendered all-zero `fb1` double-buffer flips
+  when `gram` already holds a valid frame, composing at `frame_start` to
+  eliminate display flicker.
+- `hw/input/raydium_ts.c`: Added `fw_version` (`part-no`) property, MCU hold
+  (`0x40000004` / `0x50000918` bit 13), PRAM CRC ready (`0x5000094C`), and
+  bootloader state machine (`0x20000000`, `0x40000000`, `0x20000204..0x20000218`)
+  reading `write_buf[6..9]`, allowing `[raydium]raydium init success` and
+  live touch input.
+- `hw/misc/bes_ispi.c`: Added `best1700` PMU GPADC conversion-ready (`0x50`)
+  and room-temperature channel defaults (`0x56..0x5D`) to prevent `temp_rise`
+  (`shell=117.2°C`) shutdown ~50s after boot.
 
 ## Build prerequisites
 
@@ -32,19 +56,19 @@ mkdir -p "$XDG_CACHE_HOME" "$TMPDIR" "$CLANG_MODULE_CACHE_PATH"
 
 ## QEMU source
 
-The Q64GL changes are in `q64gl-qemu-public-base.patch`, based on
-`AstralSightStudios/qemu-miwear` commit
-`ceac001066440c7ed1a4ff71b6e0923bc352cfbd`. Apply the patch to a clean
-checkout of that commit before building QEMU. Building ARM system emulation
-requires a C compiler, Python, Ninja, pkg-config, GLib and pixman; QEMU's
-Meson setup also downloads its pinned subprojects when they are absent.
-The upstream QEMU submodule includes generic PC BIOS/ROM test assets; it does
-not include the Q64GL watch OTA. These upstream assets are not part of the
-Mirage repository's own Git blobs.
+For **4.200.084**, apply `q64gl-4.200.084-qemu.patch` on top of
+`AstralSightStudios/qemu-miwear` `dp-1700-exp` commit
+`492a2fb92b`. (For legacy **4.200.026**, `q64gl-qemu-public-base.patch`
+targets commit `ceac001066440c7ed1a4ff71b6e0923bc352cfbd`.) Building ARM
+system emulation requires a C compiler, Python, Ninja, pkg-config, GLib and
+pixman; QEMU's Meson setup also downloads its pinned subprojects when they are
+absent. The upstream QEMU submodule includes generic PC BIOS/ROM test assets; it
+does not include the Q64GL watch OTA. These upstream assets are not part of
+the Mirage repository's own Git blobs.
 
 ```bash
 git submodule update --init --depth 1
-git -C External/qemu-miwear apply "$PWD/q64gl-qemu-public-base.patch"
+git -C External/qemu-miwear apply "$PWD/q64gl-4.200.084-qemu.patch"
 mkdir External/qemu-miwear/build
 (
   cd External/qemu-miwear/build
